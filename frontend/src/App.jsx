@@ -1,618 +1,538 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Mic, 
-  Square, 
-  Plus, 
-  Check, 
-  ShoppingBag, 
-  Receipt, 
-  Sparkles,
-  Volume2
+import {
+  Mic, Square, Plus, Home,
+  BarChart2, Settings,
+  X, Check, HelpCircle,
+  ShoppingCart, Trash2, Volume2,
+  ChevronLeft
 } from 'lucide-react';
 
-// Dynamically determine the backend URL based on where the app is being accessed from
-const API_BASE = window.location.hostname === 'localhost' 
-  ? 'http://localhost:5000/api' 
-  : `http://${window.location.hostname}:5000/api`;
+const API_BASE = '/api';
+
+const LANGUAGES = [
+  { code: 'ta', label: 'Tamil',       tag: 'ta-IN', flag: '🇮🇳', abbr: 'TA', color: '#FF9933' },
+  { code: 'en', label: 'English (US)',tag: 'en-US',  flag: '🇺🇸', abbr: 'EN', color: '#2563EB' },
+  { code: 'si', label: 'Sinhala',     tag: 'si-LK',  flag: '🇱🇰', abbr: 'SI', color: '#10B981' },
+];
+function getLang(code) { return LANGUAGES.find(l => l.code === code) || LANGUAGES[1]; }
+
+/* ── Waveform ── */
+function Waveform({ active, barCount = 48 }) {
+  return (
+    <div className="wf">
+      {Array.from({ length: barCount }).map((_, i) => (
+        <span key={i} className={`wf__bar${active ? ' wf__bar--live' : ''}`}
+          style={{ animationDelay: `${((i * 0.06) % 1.2).toFixed(2)}s`,
+                   height: `${20 + Math.abs(Math.sin(i * 0.5)) * 40}px` }} />
+      ))}
+      {/* Blue gradient overlay */}
+      {active && <div className="wf__overlay" />}
+    </div>
+  );
+}
+
+/* ── Timer ── */
+function useTimer(running) {
+  const [elapsed, setElapsed] = useState(0);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (running) { setElapsed(0); ref.current = setInterval(() => setElapsed(e => e + 1), 1000); }
+    else clearInterval(ref.current);
+    return () => clearInterval(ref.current);
+  }, [running]);
+  const h = String(Math.floor(elapsed / 3600)).padStart(2, '0');
+  const m = String(Math.floor((elapsed % 3600) / 60)).padStart(2, '0');
+  const s = String(elapsed % 60).padStart(2, '0');
+  return `${h}:${m}:${s}`;
+}
+
+/* ── Item card ── */
+function ItemCard({ item, onMark, onDelete }) {
+  const timeStr = item.created_at
+    ? new Date(item.created_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : '';
+  return (
+    <div className="feed-card">
+      <div className="feed-card__top">
+        <div className="feed-card__avatar">{item.item_name[0]?.toUpperCase() || '?'}</div>
+        <div className="feed-card__meta">
+          <div className="feed-card__name">{item.item_name}</div>
+          <div className="feed-card__time">{timeStr || 'Just added'}</div>
+        </div>
+        <button
+          className="feed-card__delete"
+          onClick={() => onDelete(item.id)}
+          title="Remove item"
+        >
+          <Trash2 size={14} /> Remove
+        </button>
+      </div>
+      <div className="feed-card__body">
+        <span className="feed-card__qty-pill">Qty: {item.quantity}</span>
+        {item.price && <span className="feed-card__price">Rs. {item.price}</span>}
+        {item.status === 'bought' && <span className="feed-card__done">✓ Bought</span>}
+      </div>
+      {item.status === 'to_buy' && (
+        <button className="feed-card__btn" onClick={() => onMark(item)}>
+          ✓ Mark as Bought
+        </button>
+      )}
+    </div>
+  );
+}
 
 export default function App() {
-  const [items, setItems] = useState([]);
-  const [summary, setSummary] = useState(null);
-  const [textInput, setTextInput] = useState('');
-  const [language, setLanguage] = useState('ta');
+  const [items, setItems]           = useState([]);
+  const [summary, setSummary]       = useState(null);
+  const [textInput, setTextInput]   = useState('');
+  const [language, setLanguage]     = useState('en');
   const [isRecording, setIsRecording] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading]       = useState(false);
+  const [liveTranscript, setLiveTranscript] = useState('');
   const [transcript, setTranscript] = useState('');
+  const [assistantReply, setAssistantReply] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
   const [activeItemForPrice, setActiveItemForPrice] = useState(null);
   const [enteredPrice, setEnteredPrice] = useState('');
-  const [activeTab, setActiveTab] = useState('to_buy'); // 'to_buy', 'bought', 'summary'
-
+  const [screen, setScreen]         = useState('home');
+  const [navTab, setNavTab]         = useState('home');
+  const [filterChip, setFilterChip] = useState('All');
+  const [showGuide, setShowGuide]   = useState(true);
 
   const recognitionRef = useRef(null);
+  const timer = useTimer(isRecording);
 
   const fetchData = async () => {
     try {
-      const [itemsRes, summaryRes] = await Promise.all([
-        fetch(`${API_BASE}/items`),
-        fetch(`${API_BASE}/summary`),
-      ]);
-      const itemsData = await itemsRes.json();
-      const summaryData = await summaryRes.json();
-      setItems(Array.isArray(itemsData) ? itemsData : []);
-      setSummary(summaryData);
-    } catch (err) {
-      console.error('Fetch error:', err);
+      const [iR, sR] = await Promise.all([fetch(`${API_BASE}/items`), fetch(`${API_BASE}/summary`)]);
+      setItems(await iR.json().then(d => Array.isArray(d) ? d : []));
+      setSummary(await sR.json());
+    } catch (e) { console.error(e); }
+  };
+  useEffect(() => { fetchData(); }, []);
+
+  const speakText = (msg) => {
+    if (msg && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(msg);
+      u.rate = 0.85;
+      u.lang = getLang(language).tag;
+      window.speechSynthesis.speak(u);
     }
   };
 
-  useEffect(() => {
-    fetchData();
-  }, []);
-
-  const getLanguageTag = (code) => {
-    if (code === 'ta') return 'ta-IN';
-    if (code === 'si') return 'si-LK';
-    return 'en-US';
-  };
-
-  const addItemDirectly = async (textToSend) => {
-    if (!textToSend || !textToSend.trim()) return;
-    setLoading(true);
-    setStatusMessage('Processing...');
-
+  const addItemDirectly = async (text) => {
+    if (!text?.trim()) return;
+    setLoading(true); setStatusMessage('Processing…');
     try {
       const res = await fetch(`${API_BASE}/process-text`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: textToSend.trim(), language }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: text.trim(), language }),
       });
-
       if (res.ok) {
         const data = await res.json();
-        setStatusMessage('✓ Processed successfully!');
-        
-        if (data.intent === 'navigate' && data.target) {
-          setActiveTab(data.target);
+        const reply = data.speechText || '✓ Done!';
+        setStatusMessage(reply);
+        setAssistantReply(reply);
+        speakText(reply);
+        if (data.type === 'NAVIGATE') {
+          if (data.target === 'to_buy') { setNavTab('home'); setFilterChip('To Buy'); }
+          else if (data.target === 'bought') setNavTab('projects');
+          else if (data.target === 'summary') setNavTab('category');
         }
+        await fetchData();
+        setTimeout(() => setStatusMessage(''), 5000);
+      } else {
+        setStatusMessage('Server error — please try again.');
+      }
+    } catch { setStatusMessage('Network error — check backend'); }
+    finally { setLoading(false); }
+  };
 
-        if (data.speechText && window.speechSynthesis) {
-          const utterance = new SpeechSynthesisUtterance(data.speechText);
-          
-          // Slow down the speech to make it clearer (1.0 is default, 0.75 is slower)
-          utterance.rate = 0.75; 
-          
-          if (language === 'ta') utterance.lang = 'ta-IN';
-          else if (language === 'si') utterance.lang = 'si-LK';
-          else utterance.lang = 'en-US';
-          window.speechSynthesis.speak(utterance);
-        }
-
+  const deleteItem = async (id) => {
+    try {
+      const res = await fetch(`${API_BASE}/items/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        setStatusMessage('🗑️ Item removed');
         await fetchData();
         setTimeout(() => setStatusMessage(''), 2500);
-      } else {
-        setStatusMessage('Error processing request');
       }
-    } catch (err) {
-      console.error('Network error:', err);
-      setStatusMessage('Network connection error to backend');
-    } finally {
-      setLoading(false);
-    }
+    } catch (e) { console.error(e); }
   };
 
   const startRecording = () => {
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-
-    if (!SpeechRecognition) {
-      alert('Please open this page in Google Chrome or Microsoft Edge for voice support.');
-      return;
-    }
-
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { alert('Use Chrome or Edge for voice.'); return; }
     try {
-      const recognition = new SpeechRecognition();
-      recognition.continuous = false;
-      recognition.interimResults = false; // Wait for final confirmed words
-      recognition.lang = getLanguageTag(language);
-
-      recognition.onstart = () => {
-        setIsRecording(true);
-        setStatusMessage('Listening... Speak now');
-        setTranscript('');
+      const r = new SR();
+      r.continuous = false; r.interimResults = true; r.lang = getLang(language).tag;
+      r.onstart = () => { setIsRecording(true); setLiveTranscript(''); setTranscript(''); setAssistantReply(''); setScreen('recording'); };
+      r.onresult = (e) => {
+        let interim = '';
+        for (let i = e.resultIndex; i < e.results.length; i++) interim += e.results[i][0].transcript;
+        setLiveTranscript(interim);
+        if (e.results[e.resultIndex]?.isFinal) {
+          const spoken = e.results[e.resultIndex][0].transcript;
+          setTranscript(spoken); addItemDirectly(spoken);
+        }
       };
-
-      recognition.onresult = (event) => {
-        const spoken = event.results[0][0].transcript;
-        console.log('Spoken phrase recognized:', spoken);
-        setTranscript(spoken);
-        // Automatically save the spoken words immediately
-        addItemDirectly(spoken);
-      };
-
-      recognition.onerror = (event) => {
-        console.warn('Speech error:', event.error);
-        setIsRecording(false);
-        setStatusMessage('Could not hear audio. Please try again.');
-      };
-
-      recognition.onend = () => {
-        setIsRecording(false);
-      };
-
-      recognitionRef.current = recognition;
-      recognition.start();
-    } catch (err) {
-      console.error('Recognition error:', err);
-      setIsRecording(false);
-    }
+      r.onerror = () => { setIsRecording(false); setScreen('home'); };
+      r.onend   = () => { setIsRecording(false); };
+      recognitionRef.current = r; r.start();
+    } catch (e) { console.error(e); setIsRecording(false); }
   };
 
   const stopRecording = () => {
-    if (recognitionRef.current) {
-      recognitionRef.current.stop();
-    }
-    setIsRecording(false);
+    recognitionRef.current?.stop(); setIsRecording(false); setScreen('home');
   };
 
   const handleTextSubmit = async (e) => {
-    e.preventDefault();
-    if (!textInput.trim()) return;
-    await addItemDirectly(textInput);
-    setTextInput('');
+    e.preventDefault(); if (!textInput.trim()) return;
+    await addItemDirectly(textInput); setTextInput('');
   };
 
   const confirmBought = async () => {
     if (!activeItemForPrice) return;
-    const priceNum = enteredPrice ? parseFloat(enteredPrice) : null;
-
     try {
       await fetch(`${API_BASE}/items/${activeItemForPrice.id}/mark-bought`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ price: priceNum }),
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ price: enteredPrice ? parseFloat(enteredPrice) : null }),
       });
-      setActiveItemForPrice(null);
-      setEnteredPrice('');
-      await fetchData();
-    } catch (err) {
-      console.error(err);
-    }
+      setActiveItemForPrice(null); setEnteredPrice(''); await fetchData();
+    } catch (e) { console.error(e); }
   };
 
-  const toBuy = items.filter((i) => i.status === 'to_buy');
-  const bought = items.filter((i) => i.status === 'bought');
+  const toBuy  = items.filter(i => i.status === 'to_buy');
+  const bought = items.filter(i => i.status === 'bought');
 
-  return (
-    <div style={{ maxWidth: '480px', margin: '0 auto', padding: '24px 16px 120px' }}>
-      {/* Header */}
-      <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '28px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <div style={{
-            width: '42px',
-            height: '42px',
-            borderRadius: '14px',
-            background: 'linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            boxShadow: '0 8px 20px rgba(99, 102, 241, 0.35)'
-          }}>
-            <ShoppingBag size={20} color="#fff" />
+  const displayItems = filterChip === 'Bought' ? bought
+    : filterChip === 'To Buy' ? toBuy : items;
+
+  /* ── Nav content ── */
+  const renderContent = () => {
+    if (navTab === 'home') return (
+      <>
+        {/* Friendly Voice Guide Sticker Card */}
+        {showGuide && (
+          <div className="guide-card">
+            <div className="guide-card__hdr">
+              <span>💡 Quick Voice Guide</span>
+              <button className="guide-card__close" onClick={() => setShowGuide(false)} title="Hide guide">
+                <X size={14} />
+              </button>
+            </div>
+            <p className="guide-card__sub">Tap the blue <strong>🎤 Mic</strong> button below and say:</p>
+            <div className="guide-stickers">
+              <div className="guide-sticker"><span>🛒</span> <span>"Buy 2kg rice"</span></div>
+              <div className="guide-sticker"><span>✅</span> <span>"I bought rice"</span></div>
+              <div className="guide-sticker"><span>🗑️</span> <span>"Remove rice"</span></div>
+              <div className="guide-sticker"><span>💰</span> <span>"Spent this month?"</span></div>
+            </div>
           </div>
-          <div>
-            <h1 style={{ fontSize: '18px', fontWeight: '800', letterSpacing: '-0.02em', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              Voice Notebook
-              <Sparkles size={16} color="#fbbf24" fill="#fbbf24" />
-            </h1>
-            <p style={{ fontSize: '12px', color: '#94a3b8', fontWeight: '500' }}>
-              {language === 'ta' ? 'குரல் வழி வாங்கும் பட்டியல்' : language === 'si' ? 'කටහඬින් ලියන සටහන' : 'Smart Voice Shopping'}
-            </p>
-          </div>
+        )}
+
+        {/* Item composer */}
+        <div className="composer">
+          <div className="composer__avatar">🛒</div>
+          <form className="composer__form" onSubmit={handleTextSubmit}>
+            <input
+              className="composer__input"
+              placeholder="Type item (e.g. 2kg rice)…"
+              value={textInput}
+              onChange={e => setTextInput(e.target.value)}
+            />
+          </form>
+          <button
+            className="cta-pill cta-pill--primary"
+            onClick={handleTextSubmit}
+            disabled={loading || !textInput.trim()}
+            title="Add item to your list"
+          >
+            <Plus size={16} /> Add
+          </button>
         </div>
 
-        {/* Language Tabs */}
-        <div style={{ display: 'flex', background: 'rgba(30, 41, 59, 0.7)', padding: '4px', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
-          {[
-            { code: 'ta', label: 'தமிழ்' },
-            { code: 'en', label: 'EN' },
-            { code: 'si', label: 'සිංහල' },
-          ].map((lang) => (
-            <button
-              key={lang.code}
-              onClick={() => setLanguage(lang.code)}
-              style={{
-                border: 'none',
-                background: language === lang.code ? '#6366f1' : 'transparent',
-                color: language === lang.code ? '#fff' : '#94a3b8',
-                padding: '6px 10px',
-                borderRadius: '8px',
-                fontSize: '11px',
-                fontWeight: '700',
-                cursor: 'pointer',
-                transition: 'all 0.2s ease',
-                boxShadow: language === lang.code ? '0 4px 12px rgba(99, 102, 241, 0.4)' : 'none'
-              }}
-            >
-              {lang.label}
-            </button>
+        {statusMessage && <div className="status-pill-light">{statusMessage}</div>}
+
+        {/* Filter chips */}
+        <div className="filter-chips">
+          {['All', 'To Buy', 'Bought'].map(c => (
+            <button key={c} className={`fchip${filterChip === c ? ' fchip--active' : ''}`}
+              onClick={() => setFilterChip(c)}>{c}</button>
           ))}
         </div>
-      </header>
 
-      {/* Main Mic Card */}
-      <section className="glass-panel" style={{ padding: '36px 20px', textAlign: 'center', marginBottom: '24px', position: 'relative', overflow: 'hidden' }}>
-        <div style={{
-          position: 'absolute',
-          top: '-40px',
-          left: '50%',
-          transform: 'translateX(-50%)',
-          width: '180px',
-          height: '180px',
-          background: isRecording ? 'rgba(239, 68, 68, 0.25)' : 'rgba(99, 102, 241, 0.25)',
-          borderRadius: '50%',
-          filter: 'blur(50px)',
-          pointerEvents: 'none'
-        }} />
+        {/* Feed */}
+        {displayItems.length === 0
+          ? <div className="empty-feed">🎤 Tap the blue mic button below or type above to add your first item!</div>
+          : displayItems.map(item => (
+              <ItemCard key={item.id} item={item} onMark={setActiveItemForPrice} onDelete={deleteItem} />
+            ))}
+      </>
+    );
 
-        <div style={{ position: 'relative', display: 'inline-block', margin: '8px 0 20px' }}>
+    if (navTab === 'projects') return (
+      <>
+        <div className="section-title">Bought Items ({bought.length})</div>
+        {bought.length === 0
+          ? <div className="empty-feed">Nothing bought yet. Mark items as bought from My List!</div>
+          : bought.map(item => <ItemCard key={item.id} item={item} onMark={() => {}} onDelete={deleteItem} />)
+        }
+      </>
+    );
+
+    if (navTab === 'category') return (
+      <>
+        <div className="section-title-row">
+          <div className="section-title">Spending Summary</div>
           <button
-            onClick={isRecording ? stopRecording : startRecording}
+            className="speak-summary-btn"
+            onClick={() => addItemDirectly('summarize what I bought and my total spending')}
             disabled={loading}
-            className={isRecording ? 'mic-recording' : ''}
-            style={{
-              width: '92px',
-              height: '92px',
-              borderRadius: '50%',
-              border: 'none',
-              cursor: loading ? 'not-allowed' : 'pointer',
-              background: 'linear-gradient(135deg, #6366f1 0%, #4338ca 100%)',
-              color: '#ffffff',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              boxShadow: '0 16px 36px rgba(99, 102, 241, 0.4)',
-              transition: 'all 0.25s ease',
-              outline: 'none'
-            }}
           >
-            {isRecording ? <Square size={32} fill="#fff" /> : <Mic size={38} />}
+            <Volume2 size={15} /> Hear Summary
           </button>
         </div>
-
-        <h2 style={{ fontSize: '17px', fontWeight: '700', color: '#f8fafc', marginBottom: '6px' }}>
-          {isRecording ? 'Listening... Speak now' : 'Tap & Speak your groceries'}
-        </h2>
-        
-        {statusMessage && (
-          <div style={{ fontSize: '12px', color: '#818cf8', fontWeight: '600', marginBottom: '6px' }}>
-            {statusMessage}
+        {statusMessage && <div className="status-pill-light" style={{ marginBottom: 10 }}>{statusMessage}</div>}
+        {summary?.grandTotal > 0 && (
+          <div className="summary-total-card">
+            <span>💰 Total Spent</span>
+            <span className="stc__amount">Rs. {summary.grandTotal}</span>
           </div>
         )}
-
-        {transcript && (
-          <div style={{
-            marginTop: '16px',
-            padding: '12px 16px',
-            background: 'rgba(15, 23, 42, 0.85)',
-            borderRadius: '14px',
-            border: '1px solid rgba(99, 102, 241, 0.3)',
-            fontSize: '14px',
-            color: '#c7d2fe',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '8px'
-          }}>
-            <Volume2 size={16} color="#818cf8" style={{ flexShrink: 0 }} />
-            <span>"{transcript}"</span>
-          </div>
-        )}
-      </section>
-
-      {/* Tabs Navigation */}
-      <div style={{ display: 'flex', gap: '8px', marginBottom: '24px', background: 'rgba(30, 41, 59, 0.4)', padding: '6px', borderRadius: '16px' }}>
-        {[
-          { id: 'to_buy', label: 'To Buy', count: toBuy.length },
-          { id: 'bought', label: 'Bought', count: bought.length },
-          { id: 'summary', label: 'Summary' }
-        ].map(tab => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            style={{
-              flex: 1,
-              border: 'none',
-              background: activeTab === tab.id ? '#4f46e5' : 'transparent',
-              color: activeTab === tab.id ? '#fff' : '#94a3b8',
-              padding: '10px',
-              borderRadius: '12px',
-              fontWeight: '700',
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.2s ease',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '6px'
-            }}
-          >
-            {tab.label}
-            {tab.count !== undefined && (
-              <span style={{ 
-                background: activeTab === tab.id ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.1)', 
-                padding: '2px 6px', 
-                borderRadius: '8px', 
-                fontSize: '10px' 
-              }}>
-                {tab.count}
-              </span>
-            )}
-          </button>
-        ))}
-      </div>
-
-      {activeTab === 'to_buy' && (
-        <>
-          {/* Manual Input Bar */}
-          <form onSubmit={handleTextSubmit} style={{ display: 'flex', gap: '10px', marginBottom: '32px' }}>
-            <input
-              type="text"
-              value={textInput}
-              onChange={(e) => setTextInput(e.target.value)}
-              placeholder={language === 'ta' ? 'அல்லது இங்கே தட்டச்சு செய்க...' : 'Or type items here (e.g. 2 banana)...'}
-              style={{
-                flex: 1,
-                background: 'rgba(18, 24, 38, 0.8)',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
-                borderRadius: '16px',
-                padding: '14px 18px',
-                fontSize: '14px',
-                color: '#fff',
-                outline: 'none'
-              }}
-            />
-            <button
-              type="submit"
-              disabled={loading || !textInput.trim()}
-              style={{
-                border: 'none',
-                background: '#6366f1',
-                color: '#fff',
-                padding: '0 20px',
-                borderRadius: '16px',
-                fontWeight: '600',
-                fontSize: '14px',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              <Plus size={18} />
-              <span>Add</span>
-            </button>
-          </form>
-
-          {/* To Buy Items */}
-          <section style={{ marginBottom: '36px' }}>
-            {toBuy.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '36px 16px', background: 'rgba(15, 23, 42, 0.4)', borderRadius: '20px', border: '1px dashed rgba(255, 255, 255, 0.08)', color: '#64748b', fontSize: '13px' }}>
-                Your basket is empty. Tap the mic to record!
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {toBuy.map((item) => (
-                  <div
-                    key={item.id}
-                    onClick={() => setActiveItemForPrice(item)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '16px 18px',
-                      background: 'rgba(24, 32, 51, 0.65)',
-                      border: '1px solid rgba(255, 255, 255, 0.06)',
-                      borderRadius: '18px',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                      <div style={{
-                        width: '32px',
-                        height: '32px',
-                        borderRadius: '10px',
-                        background: 'rgba(99, 102, 241, 0.15)',
-                        border: '1px solid rgba(99, 102, 241, 0.3)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        color: '#818cf8'
-                      }}>
-                        <Check size={16} />
-                      </div>
-                      <div>
-                        <div style={{ fontSize: '15px', fontWeight: '600', color: '#f8fafc', textTransform: 'capitalize' }}>
-                          {item.item_name}
-                        </div>
-                        <span style={{
-                          display: 'inline-block',
-                          marginTop: '4px',
-                          fontSize: '11px',
-                          fontWeight: '700',
-                          padding: '2px 8px',
-                          background: 'rgba(99, 102, 241, 0.18)',
-                          color: '#c7d2fe',
-                          borderRadius: '6px'
-                        }}>
-                          {item.quantity}
-                        </span>
-                      </div>
-                    </div>
-
-                    <span style={{ fontSize: '12px', fontWeight: '600', color: '#818cf8' }}>
-                      Mark Done →
+        {summary?.breakdown && !Array.isArray(summary.breakdown) && Object.keys(summary.breakdown).length > 0
+          ? Object.keys(summary.breakdown).map(date => (
+              <div key={date} className="sum-block">
+                <div className="sum-block__date">
+                  {new Date(date).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}
+                </div>
+                {(Array.isArray(summary.breakdown[date]) ? summary.breakdown[date] : []).map((row, i) => (
+                  <div key={i} className="sum-block__row">
+                    <div className="sum-block__icon">🛒</div>
+                    <span className="sum-block__name">{row.item_name}</span>
+                    <span className="sum-block__detail">
+                      {row.total_bought_count}× {row.item_total_spent ? `Rs.${row.item_total_spent}` : ''}
                     </span>
+                    <Check size={14} className="sum-block__check" />
                   </div>
                 ))}
+              </div>
+            ))
+          : Array.isArray(summary?.breakdown) && summary.breakdown.length > 0
+            ? (
+              <div className="sum-block">
+                {summary.breakdown.map((row, i) => (
+                  <div key={i} className="sum-block__row">
+                    <div className="sum-block__icon">🛒</div>
+                    <span className="sum-block__name">{row.item_name}</span>
+                    <span className="sum-block__detail">
+                      {row.total_bought_count}× {row.item_total_spent ? `Rs.${row.item_total_spent}` : ''}
+                    </span>
+                    <Check size={14} className="sum-block__check" />
+                  </div>
+                ))}
+              </div>
+            )
+            : <div className="empty-feed">No spending data yet.</div>
+        }
+      </>
+    );
+
+    if (navTab === 'settings') return (
+      <>
+        <div className="section-title">Feed Personalization</div>
+        <div className="pref-section">
+          <div className="pref-label">Voice Language</div>
+          {LANGUAGES.map(l => (
+            <div key={l.code} className={`pref-row${language === l.code ? ' pref-row--active' : ''}`}
+              onClick={() => { setLanguage(l.code); setTimeout(() => setNavTab('home'), 300); }}>
+              <div className="pref-row__icon" style={{ background: l.color + '20', color: l.color }}>
+                {l.flag}
+              </div>
+              <span className="pref-row__name">{l.label}</span>
+              {language === l.code && <Check size={16} className="pref-row__check" style={{ color: l.color }} />}
+            </div>
+          ))}
+        </div>
+
+      </>
+    );
+  };
+
+  return (
+    <div className="shell">
+      <div className="phone">
+
+        {/* ════════ RECORDING SCREEN ════════ */}
+        {screen === 'recording' && (
+          <div className="rec-screen">
+            <div className="rec-topbar">
+              <button className="icon-btn-light" onClick={stopRecording}>
+                <ChevronLeft size={20} />
+              </button>
+              <span className="rec-title">New Recording</span>
+              <button className="pill-btn" onClick={stopRecording}>Done</button>
+            </div>
+
+            {/* User info */}
+            <div className="rec-user">
+              <div className="rec-user__avatar">🎙️</div>
+              <div>
+                <div className="rec-user__name">Voice Notebook</div>
+                <div className="rec-user__sub">{getLang(language).flag} {getLang(language).label}</div>
+              </div>
+            </div>
+
+            {/* Transcript */}
+            <div className="rec-transcript">
+              <div className="rec-bubble-label">🗣️ You</div>
+              <p>{liveTranscript || transcript || 'Speak now — ask about spending, add items, or mark bought…'}</p>
+            </div>
+
+            {/* Assistant Reply */}
+            {(loading || assistantReply) && (
+              <div className="rec-assistant-reply">
+                <div className="rec-bubble-hdr">
+                  <span className="rec-bubble-label">🤖 Assistant</span>
+                  {assistantReply && !loading && (
+                    <button className="rec-replay-btn" onClick={() => speakText(assistantReply)} title="Hear again">
+                      <Volume2 size={14} /> Replay
+                    </button>
+                  )}
+                </div>
+                <p>{loading ? 'Thinking…' : assistantReply}</p>
               </div>
             )}
-          </section>
-        </>
-      )}
 
-      {activeTab === 'bought' && (
-        <section style={{ marginBottom: '36px' }}>
-          {bought.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: '36px 16px', background: 'rgba(15, 23, 42, 0.4)', borderRadius: '20px', border: '1px dashed rgba(255, 255, 255, 0.08)', color: '#64748b', fontSize: '13px' }}>
-              You haven't bought anything yet.
+            {/* Timer */}
+            <div className="rec-timer">{timer}</div>
+            <div className="rec-rec-label">
+              {isRecording ? <><span className="rec-dot" /> Listening…</> : 'Tap Mic to speak again or Done'}
             </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              {bought.map((item) => (
-                <div
-                  key={item.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '12px 16px',
-                    background: 'rgba(15, 23, 42, 0.35)',
-                    border: '1px solid rgba(255, 255, 255, 0.04)',
-                    borderRadius: '14px',
-                    color: '#64748b',
-                    fontSize: '14px'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981' }} />
-                    <div style={{ display: 'flex', flexDirection: 'column' }}>
-                      <span style={{ textDecoration: 'line-through', textTransform: 'capitalize', color: '#94a3b8' }}>
-                        {item.item_name} ({item.quantity})
-                      </span>
-                      {item.bought_at && (
-                        <span style={{ fontSize: '10px', color: '#475569', marginTop: '2px' }}>
-                          {new Date(item.bought_at).toLocaleString()}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div style={{
-                    fontSize: '12px',
-                    fontWeight: '700',
-                    color: '#34d399',
-                    background: 'rgba(16, 185, 129, 0.1)',
-                    padding: '4px 10px',
-                    borderRadius: '8px'
-                  }}>
-                    {item.price ? `Rs. ${item.price.toFixed(2)}` : '✓ Done'}
-                  </div>
-                </div>
-              ))}
+
+            {/* Stop / Ask Another button */}
+            <div className="rec-stop-wrap">
+              {isRecording ? (
+                <button className="stop-btn" onClick={stopRecording} title="Stop listening">
+                  <Square size={24} fill="#fff" />
+                </button>
+              ) : (
+                <button className="stop-btn" onClick={startRecording} disabled={loading} title="Ask another question">
+                  <Mic size={24} />
+                </button>
+              )}
             </div>
-          )}
-        </section>
-      )}
 
-      {activeTab === 'summary' && (
-        <section className="glass-panel" style={{ padding: '20px' }}>
-          {summary && summary.breakdown && Object.keys(summary.breakdown).length > 0 ? (
-            <>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid rgba(255, 255, 255, 0.08)', paddingBottom: '12px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Receipt size={18} color="#818cf8" />
-                  <h4 style={{ fontSize: '13px', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.05em', color: '#c7d2fe' }}>
-                    Total Spending
-                  </h4>
-                </div>
-                <div style={{ fontSize: '18px', fontWeight: '800', color: '#34d399', fontFamily: 'monospace' }}>
-                  Rs. {summary.grandTotal}
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', marginTop: '14px', fontSize: '13px' }}>
-                {Object.keys(summary.breakdown).map((date) => (
-                  <div key={date}>
-                    <h5 style={{ fontSize: '14px', fontWeight: 'bold', color: '#818cf8', marginBottom: '8px', borderBottom: '1px solid rgba(255, 255, 255, 0.04)', paddingBottom: '4px' }}>
-                      {new Date(date).toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
-                    </h5>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      {summary.breakdown[date].map((row, idx) => (
-                        <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', color: '#cbd5e1' }}>
-                          <span style={{ textTransform: 'capitalize' }}>{row.item_name}</span>
-                          <span style={{ color: '#94a3b8', fontSize: '12px' }}>
-                            Bought {row.total_bought_count}x {row.item_total_spent ? `(Rs. ${row.item_total_spent})` : ''}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+            {/* Waveform */}
+            <div className="rec-waveform-wrap">
+              <Waveform active={isRecording} barCount={50} />
+              <div className="wf-timeline">
+                {['0:01','0:02','0:03','0:04','0:05','0:06','0:07','0:08','0:09'].map(t => (
+                  <span key={t}>{t}</span>
                 ))}
               </div>
-            </>
-          ) : (
-             <div style={{ textAlign: 'center', color: '#64748b', fontSize: '13px' }}>
-               No summary available yet.
-             </div>
-          )}
-        </section>
-      )}
-
-      {/* Price Dialog */}
-      {activeItemForPrice && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(5, 8, 16, 0.85)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px', zIndex: 999 }}>
-          <div className="glass-panel" style={{ width: '100%', maxWidth: '360px', padding: '28px', textAlign: 'center' }}>
-            <h3 style={{ fontSize: '17px', fontWeight: '700', marginBottom: '6px', textTransform: 'capitalize' }}>
-              {activeItemForPrice.item_name} ({activeItemForPrice.quantity})
-            </h3>
-            <p style={{ fontSize: '12px', color: '#94a3b8', marginBottom: '20px' }}>
-              How much did you spend? (Optional)
-            </p>
-
-            <div style={{ position: 'relative', marginBottom: '20px' }}>
-              <span style={{ position: 'absolute', left: '16px', top: '50%', transform: 'translateY(-50%)', color: '#64748b', fontWeight: '600' }}>
-                Rs.
-              </span>
-              <input
-                type="number"
-                step="0.01"
-                autoFocus
-                value={enteredPrice}
-                onChange={(e) => setEnteredPrice(e.target.value)}
-                placeholder="0.00"
-                style={{
-                  width: '100%',
-                  background: 'rgba(15, 23, 42, 0.8)',
-                  border: '1px solid rgba(255, 255, 255, 0.1)',
-                  borderRadius: '14px',
-                  padding: '12px 14px 12px 48px',
-                  fontSize: '18px',
-                  fontWeight: '700',
-                  color: '#fff',
-                  outline: 'none'
-                }}
-                onKeyDown={(e) => e.key === 'Enter' && confirmBought()}
-              />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-              <button
-                type="button"
-                onClick={() => { setActiveItemForPrice(null); setEnteredPrice(''); }}
-                style={{ padding: '12px', background: 'transparent', border: '1px solid rgba(255, 255, 255, 0.1)', color: '#94a3b8', borderRadius: '12px', fontWeight: '600', fontSize: '13px', cursor: 'pointer' }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={confirmBought}
-                style={{ padding: '12px', background: '#6366f1', border: 'none', color: '#fff', borderRadius: '12px', fontWeight: '700', fontSize: '13px', cursor: 'pointer' }}
-              >
-                Done
+            {/* Bottom toolbar */}
+            <div className="rec-toolbar">
+              <span className="rec-hint-text">🎙️ Speak clearly, then tap Done</span>
+              <div style={{ flex: 1 }} />
+              <button className="tb-mic" onClick={stopRecording} title="Finish recording">
+                <Check size={22} />
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+
+        {/* ════════ HOME SCREEN ════════ */}
+        {screen === 'home' && (
+          <div className="home-screen">
+
+            {/* ── Header ── */}
+            <div className="home-header">
+              <div className="home-header__left">
+                <div className="app-logo">🛒</div>
+                <span className="app-brand">Voice Notebook</span>
+              </div>
+              <div className="home-header__right">
+                <button
+                  className="hdr-lang-btn"
+                  onClick={() => setNavTab('settings')}
+                  title="Change voice language"
+                >
+                  {getLang(language).flag} {getLang(language).abbr}
+                </button>
+                <button
+                  className={`hdr-guide-btn${showGuide ? ' hdr-guide-btn--active' : ''}`}
+                  onClick={() => { setNavTab('home'); setShowGuide(g => !g); }}
+                  title="Show or hide voice guide"
+                >
+                  <HelpCircle size={15} /> Guide
+                </button>
+              </div>
+            </div>
+
+            {/* ── Scrollable body ── */}
+            <div className="home-body">
+              {renderContent()}
+              <div style={{ height: 16 }} />
+            </div>
+
+            {/* ── Bottom Nav ── */}
+            <nav className="bottom-nav">
+              {[
+                { id: 'home',     icon: <Home size={21} />,           label: 'My List' },
+                { id: 'projects', icon: <ShoppingCart size={21} />,   label: 'Bought' },
+                { id: 'record',   icon: null, label: '' },
+                { id: 'category', icon: <BarChart2 size={21} />,     label: 'Summary' },
+                { id: 'settings', icon: <Settings size={21} />,      label: 'Settings' },
+              ].map(tab => {
+                if (tab.id === 'record') return (
+                  <button key="record"
+                    className={`nav-mic${isRecording ? ' nav-mic--active' : ''}`}
+                    onClick={isRecording ? stopRecording : startRecording}
+                    disabled={loading}>
+                    {isRecording ? <Square size={20} fill="#fff" /> : <Mic size={22} />}
+                  </button>
+                );
+                return (
+                  <button key={tab.id}
+                    className={`nav-btn${navTab === tab.id ? ' nav-btn--active' : ''}`}
+                    onClick={() => setNavTab(tab.id)}>
+                    {tab.icon}
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        )}
+
+        {/* ════════ PRICE DIALOG ════════ */}
+        {activeItemForPrice && (
+          <div className="overlay">
+            <div className="dialog">
+              <button className="dialog-close" onClick={() => { setActiveItemForPrice(null); setEnteredPrice(''); }}>
+                <X size={18} />
+              </button>
+              <div className="dialog-icon">🛍️</div>
+              <h3 className="dialog__title">{activeItemForPrice.item_name}</h3>
+              <p className="dialog__qty">Qty: {activeItemForPrice.quantity}</p>
+              <p className="dialog__sub">Enter price (optional)</p>
+              <div className="price-row">
+                <span className="price-prefix">Rs.</span>
+                <input type="number" step="0.01" autoFocus value={enteredPrice}
+                  onChange={e => setEnteredPrice(e.target.value)} placeholder="0.00"
+                  className="price-input" onKeyDown={e => e.key === 'Enter' && confirmBought()} />
+              </div>
+              <div className="dialog-actions">
+                <button className="dbtn dbtn--ghost" onClick={() => { setActiveItemForPrice(null); setEnteredPrice(''); }}>Cancel</button>
+                <button className="dbtn dbtn--primary" onClick={confirmBought}>Mark Bought ✓</button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
